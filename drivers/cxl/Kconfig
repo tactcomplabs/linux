@@ -18,6 +18,8 @@ menuconfig CXL_BUS
 
 if CXL_BUS
 
+source drivers/cxl/accel/Kconfig
+
 config CXL_PCI
 	tristate "PCI manageability"
 	default CXL_BUS

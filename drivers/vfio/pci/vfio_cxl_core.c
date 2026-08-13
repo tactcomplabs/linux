@@ -18,12 +18,16 @@
 #include <linux/slab.h>
 #include <linux/types.h>
 #include <linux/uaccess.h>
+#include "../../cxl/cxl.h"
 
 #include "vfio_pci_priv.h"
 
 #define DRIVER_AUTHOR "Zhi Wang <zhiw@nvidia.com>"
 #define DRIVER_DESC "core driver for VFIO based CXL devices"
 
+// TODO: copyright? driver credits?
+
+/*
 static int get_hpa_and_request_dpa(struct vfio_pci_core_device *core_dev)
 {
 	struct vfio_cxl *cxl = &core_dev->cxl;
@@ -114,7 +118,7 @@ out:
 	return ret;
 }
 
-/* Standard CXL-type 2 driver initialization sequence */
+// Standard CXL-type 2 driver initialization sequence
 static int enable_cxl(struct vfio_pci_core_device *core_dev, u16 dvsec)
 {
 	struct vfio_cxl *cxl = &core_dev->cxl;
@@ -167,17 +171,19 @@ static void disable_cxl(struct vfio_pci_core_device *core_dev)
 	if (cxl->cxled)
 		cxl_dpa_free(cxl->cxled);
 }
+*/
 
 static unsigned long vma_to_pfn(struct vm_area_struct *vma)
 {
 	struct vfio_pci_core_device *vdev = vma->vm_private_data;
 	struct vfio_cxl *cxl = &vdev->cxl;
+	struct cxl_accel_ctx *ctx = &cxl->ctx;
 	u64 pgoff;
 
 	pgoff = vma->vm_pgoff &
 		((1U << (VFIO_PCI_OFFSET_SHIFT - PAGE_SHIFT)) - 1);
 
-	return (cxl->region.addr >> PAGE_SHIFT) + pgoff;
+	return (ctx->region.addr >> PAGE_SHIFT) + pgoff;
 }
 
 static vm_fault_t vfio_cxl_mmap_fault(struct vm_fault *vmf)
@@ -222,6 +228,7 @@ static int vfio_cxl_region_mmap(struct vfio_pci_core_device *core_dev,
 				struct vm_area_struct *vma)
 {
 	struct vfio_cxl *cxl = &core_dev->cxl;
+	struct cxl_accel_ctx *ctx = &cxl->ctx;
 	u64 phys_len, req_len, pgoff, req_start;
 
 	if (!(region->flags & VFIO_REGION_INFO_FLAG_MMAP))
@@ -235,7 +242,8 @@ static int vfio_cxl_region_mmap(struct vfio_pci_core_device *core_dev,
 	    (vma->vm_flags & VM_WRITE))
 		return -EPERM;
 
-	phys_len = cxl->region.size;
+	//phys_len = cxl->region.size;
+	phys_len = ctx->region.size;
 	req_len = vma->vm_end - vma->vm_start;
 	pgoff = vma->vm_pgoff &
 		((1U << (VFIO_PCI_OFFSET_SHIFT - PAGE_SHIFT)) - 1);
@@ -259,8 +267,11 @@ static ssize_t vfio_cxl_region_rw(struct vfio_pci_core_device *core_dev,
 				  char __user *buf, size_t count, loff_t *ppos,
 				  bool iswrite)
 {
-	unsigned int i = VFIO_PCI_OFFSET_TO_INDEX(*ppos) - VFIO_PCI_NUM_REGIONS;
-	struct vfio_cxl_region *cxl_region = core_dev->region[i].data;
+	struct vfio_cxl *cxl = &core_dev->cxl;
+	struct cxl_accel_ctx *ctx = &cxl->ctx;
+	//unsigned int i = VFIO_PCI_OFFSET_TO_INDEX(*ppos) - VFIO_PCI_NUM_REGIONS;
+	//struct vfio_cxl_region *cxl_region = core_dev->region[i].data;
+	struct cxl_accel_region *cxl_region = &ctx->region;
 	loff_t pos = *ppos & VFIO_PCI_OFFSET_MASK;
 
 	if (!count)
@@ -314,7 +325,9 @@ static int find_bar(struct pci_dev *pdev, u64 *offset, int *bar, u64 size)
 static int find_comp_regs(struct vfio_pci_core_device *core_dev)
 {
 	struct vfio_cxl *cxl = &core_dev->cxl;
-	struct pci_dev *pdev = core_dev->pdev;
+	struct cxl_accel_ctx *ctx = &cxl->ctx;
+	//struct pci_dev *pdev = core_dev->pdev;
+	struct pci_dev *pdev = ctx->pdev;
 	u64 offset;
 	int ret, bar;
 
@@ -342,7 +355,9 @@ static void clean_virt_comp_regs(struct vfio_pci_core_device *core_dev)
 static int setup_virt_comp_regs(struct vfio_pci_core_device *core_dev)
 {
 	struct vfio_cxl *cxl = &core_dev->cxl;
-	struct pci_dev *pdev = core_dev->pdev;
+	struct cxl_accel_ctx *ctx = &cxl->ctx;
+	//struct pci_dev *pdev = core_dev->pdev;
+	struct pci_dev *pdev = ctx->pdev;
 	u64 offset = cxl->comp_reg_offset;
 	int bar = cxl->comp_reg_bar;
 	u64 size = cxl->comp_reg_size;
@@ -370,31 +385,41 @@ static int setup_virt_comp_regs(struct vfio_pci_core_device *core_dev)
 static void init_vfio_cxl_cap(struct vfio_pci_core_device *core_dev)
 {
 	struct vfio_cxl *cxl = &core_dev->cxl;
+	struct cxl_accel_ctx *ctx = &cxl->ctx;
 
 	cxl->cap.header.id = VFIO_DEVICE_INFO_CAP_CXL;
 	cxl->cap.header.version = 1;
-	cxl->cap.hdm_count = cxl->hdm_count;
-	cxl->cap.hdm_reg_offset = cxl->hdm_reg_offset;
-	cxl->cap.hdm_reg_size = cxl->hdm_reg_size;
+	//cxl->cap.hdm_count = cxl->hdm_count;
+	cxl->cap.hdm_count = ctx->hdm_count;
+	//cxl->cap.hdm_reg_offset = cxl->hdm_reg_offset;
+	cxl->cap.hdm_reg_offset = ctx->hdm_reg_offset;
+	//cxl->cap.hdm_reg_size = cxl->hdm_reg_size;
+	cxl->cap.hdm_reg_size = ctx->hdm_reg_size;
 	cxl->cap.hdm_reg_bar_index = cxl->comp_reg_bar;
-	cxl->cap.dpa_size = cxl->dpa_size;
+	//cxl->cap.dpa_size = cxl->dpa_size;
+	cxl->cap.dpa_size = ctx->dpa_size;
 }
 
 int vfio_cxl_core_enable(struct vfio_pci_core_device *core_dev)
 {
 	struct vfio_cxl *cxl = &core_dev->cxl;
-	struct pci_dev *pdev = core_dev->pdev;
+	struct cxl_accel_ctx *ctx = &cxl->ctx;
+	ctx->pdev = core_dev->pdev;
+	//struct pci_dev *pdev = core_dev->pdev;
+	//struct pci_dev *pdev = ctx->pdev;
 	u32 flags;
-	u16 dvsec;
+	//u16 dvsec;
 	int ret;
 
+	/*
 	dvsec = pci_find_dvsec_capability(pdev, PCI_VENDOR_ID_CXL,
 					  CXL_DVSEC_PCIE_DEVICE);
 	if (!dvsec)
 		return -ENODEV;
 
-	if (!cxl->region.size)
+	if (!ctx->region.size)
 		return -EINVAL;
+	*/
 
 	ret = find_comp_regs(core_dev);
 	if (ret)
@@ -410,11 +435,19 @@ int vfio_cxl_core_enable(struct vfio_pci_core_device *core_dev)
 	if (ret)
 		goto err_pci_core_enable;
 
-	ret = enable_cxl(core_dev, dvsec);
+	ret = cxl_accel_ctx_enable(ctx);
 	if (ret)
 		goto err_enable_cxl_device;
 
+	/*
+	ret = enable_cxl(core_dev, dvsec);
+	
+	if (ret)
+		goto err_enable_cxl_device;
+	*/
+
 	init_vfio_cxl_cap(core_dev);
+	
 
 	flags = VFIO_REGION_INFO_FLAG_READ |
 		VFIO_REGION_INFO_FLAG_WRITE |
@@ -423,14 +456,15 @@ int vfio_cxl_core_enable(struct vfio_pci_core_device *core_dev)
 	ret = vfio_pci_core_register_dev_region(core_dev,
 		PCI_VENDOR_ID_CXL | VFIO_REGION_TYPE_PCI_VENDOR_TYPE,
 		VFIO_REGION_SUBTYPE_CXL, &vfio_cxl_regops,
-		cxl->region.size, flags, &cxl->region);
+		ctx->region.size, flags, &ctx->region);
 	if (ret)
 		goto err_register_cxl_region;
 
 	return 0;
 
 err_register_cxl_region:
-	disable_cxl(core_dev);
+	//disable_cxl(core_dev);
+	cxl_accel_ctx_disable(ctx);
 err_enable_cxl_device:
 	vfio_pci_core_disable(core_dev);
 err_pci_core_enable:
@@ -449,8 +483,11 @@ void vfio_cxl_core_close_device(struct vfio_device *vdev)
 {
 	struct vfio_pci_core_device *core_dev =
 		container_of(vdev, struct vfio_pci_core_device, vdev);
+	struct vfio_cxl *cxl = &core_dev->cxl;
+	struct cxl_accel_ctx *ctx = &cxl->ctx;
 
-	disable_cxl(core_dev);
+	//disable_cxl(core_dev);
+	cxl_accel_ctx_disable(ctx);
 	vfio_pci_core_close_device(vdev);
 	clean_virt_comp_regs(core_dev);
 }
@@ -465,7 +502,9 @@ void vfio_cxl_core_set_resource(struct vfio_pci_core_device *core_dev,
 				enum accel_resource type)
 {
 	struct vfio_cxl *cxl = &core_dev->cxl;
-
+	struct cxl_accel_ctx *ctx = &cxl->ctx;
+	cxl_accel_ctx_set_resource(ctx, res, type);
+	/*
 	switch (type) {
 	case CXL_ACCEL_RES_DPA:
 		cxl->dpa_size = res.end - res.start + 1;
@@ -480,6 +519,7 @@ void vfio_cxl_core_set_resource(struct vfio_pci_core_device *core_dev,
 		WARN(1, "invalid resource type: %d\n", type);
 		break;
 	}
+	*/
 }
 EXPORT_SYMBOL(vfio_cxl_core_set_resource);
 
@@ -488,7 +528,10 @@ void vfio_cxl_core_set_region_size(struct vfio_pci_core_device *core_dev,
 				   u64 size)
 {
 	struct vfio_cxl *cxl = &core_dev->cxl;
+	struct cxl_accel_ctx *ctx = &cxl->ctx;
+	cxl_accel_ctx_set_region_size(ctx, size);
 
+	/*
 	if (WARN_ON(size > cxl->dpa_size))
 		return;
 
@@ -496,6 +539,7 @@ void vfio_cxl_core_set_region_size(struct vfio_pci_core_device *core_dev,
 		return;
 
 	cxl->region.size = size;
+	*/
 }
 EXPORT_SYMBOL(vfio_cxl_core_set_region_size);
 
@@ -503,24 +547,34 @@ EXPORT_SYMBOL(vfio_cxl_core_set_region_size);
 void vfio_cxl_core_set_driver_hdm_cap(struct vfio_pci_core_device *core_dev)
 {
 	struct vfio_cxl *cxl = &core_dev->cxl;
+	struct cxl_accel_ctx *ctx = &cxl->ctx;
+	cxl_accel_ctx_set_driver_hdm_cap(ctx);
 
-	cxl->caps |= CXL_ACCEL_DRIVER_CAP_HDM;
+	//cxl->caps |= CXL_ACCEL_DRIVER_CAP_HDM;
 }
 EXPORT_SYMBOL(vfio_cxl_core_set_driver_hdm_cap);
 
 static bool is_hdm_regblock(struct vfio_cxl *cxl, u64 offset, size_t count)
 {
+	struct cxl_accel_ctx *ctx = &cxl->ctx;
+	return offset >= ctx->hdm_reg_offset &&
+		offset + count < ctx->hdm_reg_offset +
+		ctx->hdm_reg_size;
+	/*
 	return offset >= cxl->hdm_reg_offset &&
 	       offset + count < cxl->hdm_reg_offset +
 	       cxl->hdm_reg_size;
+	*/
 }
 
+// TODO: does not need to be changed?
 static void write_hdm_decoder_global(void *virt, u64 offset, u32 v)
 {
 	if (offset == 0x4)
 		*(u32 *)(virt + offset) = v & GENMASK(1, 0);
 }
 
+// TODO: does not need to be changed?
 static void write_hdm_decoder_n(void *virt, u64 offset, u32 v)
 {
 	u32 cur, index;
@@ -554,14 +608,15 @@ emulate_hdm_regblock(struct vfio_device *vdev, char __user *buf,
 	struct vfio_pci_core_device *core_dev =
 		container_of(vdev, struct vfio_pci_core_device, vdev);
 	struct vfio_cxl *cxl = &core_dev->cxl;
+	struct cxl_accel_ctx *ctx = &cxl->ctx;
 	u64 pos = *ppos & VFIO_PCI_OFFSET_MASK;
 	void *hdm_reg_virt;
 	u64 hdm_offset;
 	u32 v;
 
-	hdm_offset = pos - cxl->hdm_reg_offset;
+	hdm_offset = pos - ctx->hdm_reg_offset;
 	hdm_reg_virt = cxl->comp_reg_virt +
-		       (cxl->hdm_reg_offset - cxl->comp_reg_offset);
+		       (ctx->hdm_reg_offset - cxl->comp_reg_offset);
 
 	if (!write) {
 		v = *(u32 *)(hdm_reg_virt + hdm_offset);
@@ -580,6 +635,7 @@ emulate_hdm_regblock(struct vfio_device *vdev, char __user *buf,
 	return count;
 }
 
+// TODO: does this really not require any editing?
 ssize_t vfio_cxl_core_read(struct vfio_device *core_vdev, char __user *buf,
 		size_t count, loff_t *ppos)
 {
@@ -607,6 +663,7 @@ ssize_t vfio_cxl_core_read(struct vfio_device *core_vdev, char __user *buf,
 }
 EXPORT_SYMBOL_GPL(vfio_cxl_core_read);
 
+// TODO: does this really not require any editing?
 ssize_t vfio_cxl_core_write(struct vfio_device *core_vdev, const char __user *buf,
 		size_t count, loff_t *ppos)
 {
@@ -645,3 +702,4 @@ MODULE_LICENSE("GPL");
 MODULE_AUTHOR(DRIVER_AUTHOR);
 MODULE_DESCRIPTION(DRIVER_DESC);
 MODULE_IMPORT_NS(CXL);
+MODULE_IMPORT_NS(CXL_ACCEL);

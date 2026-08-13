@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config CXL_ACCEL_CORE
+      tristate "CXL: Type-2 (Accelerator) device support"
+      depends on CXL_PCI
+      help
+        Device-agnostic support for CXL type-2 accelerator devices:
+        DVSEC discovery, DPA/HPA negotiation, and CXL region creation.
+        This is shared by any front-end driver that attaches a CXL
+        type-2 device, whether natively on the host (CXL_ACCEL_NATIVE_PCI)
+        or exposed through VFIO for guest passthrough (CXL_ACCEL_VFIO_PCI).
+
+        If unsure say 'm'.
+
+config CXL_ACCEL_NATIVE_PCI
+      tristate "CXL: sample native host driver for Type-2 (Accelerator) devices"
+      depends on CXL_ACCEL_CORE
+      help
+        Sample native host driver for a CXL type-2 accelerator: it
+        creates the CXL region via CXL_ACCEL_CORE and hands the mapped
+        device memory to host userspace directly, instead of exposing it
+        through VFIO for guest passthrough.
+
+        If unsure say N.

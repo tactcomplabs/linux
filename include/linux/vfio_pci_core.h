@@ -15,8 +15,9 @@
 #include <linux/types.h>
 #include <linux/uuid.h>
 #include <linux/notifier.h>
-#include <linux/cxl_accel_mem.h>
-#include <linux/cxl_accel_pci.h>
+//#include <linux/cxl_accel_mem.h>
+//#include <linux/cxl_accel_pci.h>
+#include <linux/cxl_accel_core.h>
 
 #ifndef VFIO_PCI_CORE_H
 #define VFIO_PCI_CORE_H
@@ -51,6 +52,7 @@ struct vfio_pci_region {
 	u32				flags;
 };
 
+/*
 struct vfio_cxl_region {
 	u64 size;
 	u64 addr;
@@ -80,6 +82,18 @@ struct vfio_cxl {
 	struct resource ram_res;
 
 	struct vfio_cxl_region region;
+	struct vfio_device_info_cap_cxl cap;
+};
+*/
+
+struct vfio_cxl {
+	struct cxl_accel_ctx ctx;
+
+	int comp_reg_bar;
+	u64 comp_reg_offset;
+	u64 comp_reg_size;
+	void *comp_reg_virt;
+
 	struct vfio_device_info_cap_cxl cap;
 };
 
