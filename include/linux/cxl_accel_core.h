@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/* Copyright(c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved */
 
 #ifndef __CXL_ACCEL_CORE_H
 #define __CXL_ACCEL_CORE_H

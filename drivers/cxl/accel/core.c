@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2024, NVIDIA CORPORATION & AFFILIATES. All rights reserved
- *
  * Device-agnostic enablement sequence for CXL type-2 (accelerator)
  * devices, factored out of the VFIO CXL variant driver so that a
  * native host driver can drive the same endpoint without going
@@ -227,6 +225,7 @@ void cxl_accel_ctx_disable(struct cxl_accel_ctx *ctx)
 }
 EXPORT_SYMBOL_NS_GPL(cxl_accel_ctx_disable, CXL_ACCEL);
 
+// TODO: module credits? Do these matter?
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Zhi Wang <zhiw@nvidia.com>");
 MODULE_DESCRIPTION("Device-agnostic core for CXL type-2 (accelerator) devices");

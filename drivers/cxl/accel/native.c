@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2024, NVIDIA CORPORATION & AFFILIATES. All rights reserved
- *
  * Sample native host driver for a CXL type-2 accelerator: it attaches
  * the device directly to the host CXL core (no guest, no VFIO) and
  * exposes the resulting device memory to host userspace through a
