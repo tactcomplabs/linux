@@ -99,6 +99,7 @@ static int cxl_accel_native_probe(struct pci_dev *pdev,
 	 * process mmap it instead, with no VM and no VFIO involved.
 	 */
 	adev->misc.minor = MISC_DYNAMIC_MINOR;
+	adev->misc.parent = &pdev->dev;
 	adev->misc.name = devm_kasprintf(&pdev->dev, GFP_KERNEL, "cxl_accel%d",
 					 pdev->dev.id);
 	if (!adev->misc.name) {
