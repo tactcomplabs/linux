@@ -25,8 +25,13 @@ struct cxl_accel_native_dev {
 	struct pci_dev *pdev;
 	struct cxl_accel_ctx ctx;
 	struct miscdevice misc;
+	struct miscdevice local_misc;
+	void __iomem *local_store_bar_vaddr;
+	resource_size_t local_store_bar_start;
+	resource_size_t local_store_bar_len;
 };
 
+// supports mmapping the misc device to access peer guest space via type 2 interface
 static int cxl_accel_native_mmap(struct file *filp, struct vm_area_struct *vma)
 {
 	// TODO: miscdevice's name derived from pdev->dev.id which 
@@ -56,6 +61,36 @@ static const struct file_operations cxl_accel_native_fops = {
 	.mmap	= cxl_accel_native_mmap,
 };
 
+// supports mmapping the local misc device to access the underlying 
+// region that a peer would write into (needed since accessing the region
+// would normally be forwarded to the peer's space instead of locally fulfilled)
+static int cxl_accel_native_local_mmap(struct file *filp,
+                                      struct vm_area_struct *vma)
+{
+      struct miscdevice *misc = filp->private_data;
+      struct cxl_accel_native_dev *adev =
+              container_of(misc, struct cxl_accel_native_dev, local_misc);
+      u64 pgoff = vma->vm_pgoff;
+      unsigned long pfn = (adev->local_store_bar_start >> PAGE_SHIFT) + pgoff;
+      unsigned long req_len = vma->vm_end - vma->vm_start;
+      u64 req_start = pgoff << PAGE_SHIFT;
+
+      if (req_start + req_len > adev->local_store_bar_len)
+              return -EINVAL;
+
+      vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
+      vma->vm_page_prot = pgprot_decrypted(vma->vm_page_prot);
+      vm_flags_set(vma, VM_IO | VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP);
+
+      return remap_pfn_range(vma, vma->vm_start, pfn, req_len,
+                             vma->vm_page_prot);
+}
+
+static const struct file_operations cxl_accel_native_local_fops = {
+      .owner  = THIS_MODULE,
+      .mmap   = cxl_accel_native_local_mmap,
+};
+
 static int cxl_accel_native_probe(struct pci_dev *pdev,
 				  const struct pci_device_id *id)
 {
@@ -71,6 +106,14 @@ static int cxl_accel_native_probe(struct pci_dev *pdev,
 	if (ret)
 		return ret;
 	pci_set_master(pdev);
+
+	ret = pcim_iomap_regions(pdev, BIT(5), KBUILD_MODNAME);
+	if (ret) {
+		return ret;
+	}
+	adev->local_store_bar_vaddr = pcim_iomap_table(pdev)[5];
+	adev->local_store_bar_start = pci_resource_start(pdev, 5);
+	adev->local_store_bar_len = pci_resource_len(pdev, 5);
 
 	adev->pdev = pdev;
 	cxl_accel_ctx_init(&adev->ctx, pdev);
@@ -112,9 +155,28 @@ static int cxl_accel_native_probe(struct pci_dev *pdev,
 	if (ret)
 		goto err_disable_ctx;
 
+	adev->local_misc.minor = MISC_DYNAMIC_MINOR;
+	adev->local_misc.parent = &pdev->dev;
+	adev->local_misc.name = devm_kasprintf(&pdev->dev, GFP_KERNEL,
+					"cxl_accel_local%d", pdev->dev.id);
+	if (!adev->local_misc.name) {
+		ret = -ENOMEM;
+		goto err_deregister_misc;
+	}
+	adev->local_misc.fops = &cxl_accel_native_local_fops;
+
+	ret = misc_register(&adev->local_misc);
+	if (ret)
+		goto err_deregister_misc;
+
 	pci_set_drvdata(pdev, adev);
 	return 0;
 
+// If local_misc fails to be registered, we also need to 
+// unregister the other misc to correctly tear down the 
+// whole device 
+err_deregister_misc:
+	misc_deregister(&adev->misc);
 err_disable_ctx:
 	cxl_accel_ctx_disable(&adev->ctx);
 	return ret;
@@ -124,6 +186,7 @@ static void cxl_accel_native_remove(struct pci_dev *pdev)
 {
 	struct cxl_accel_native_dev *adev = pci_get_drvdata(pdev);
 
+	misc_deregister(&adev->local_misc);
 	misc_deregister(&adev->misc);
 	cxl_accel_ctx_disable(&adev->ctx);
 }
