@@ -48,6 +48,7 @@ struct cxl_accel_native_dev {
 	u16 link_dvsec; /* 0 if the device has no link status DVSEC */
 };
 
+/* Read link status from DVSEC register */
 static u32 cxl_accel_link_status(struct cxl_accel_native_dev *adev)
 {
 	u32 sts;
@@ -59,7 +60,7 @@ static u32 cxl_accel_link_status(struct cxl_accel_native_dev *adev)
 }
 
 /*
- * The peer link changed state. Wake anyone poll()ing the sysfs attributes;
+ * The peer link changed state. Wake anyone polling the sysfs attributes;
  * they re-read the register, so there is nothing to latch here.
  */
 static irqreturn_t cxl_accel_link_irq(int irq, void *data)
@@ -150,6 +151,7 @@ static int cxl_accel_link_init(struct cxl_accel_native_dev *adev)
 	return 0;
 }
 
+/* Mark link as broken by zeroing control bit */
 static void cxl_accel_link_fini(struct cxl_accel_native_dev *adev)
 {
 	if (adev->link_dvsec)
