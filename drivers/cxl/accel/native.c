@@ -136,14 +136,19 @@ static int cxl_accel_link_init(struct cxl_accel_native_dev *adev)
 	/* Freed by pcim on driver detach */
 	ret = pci_alloc_irq_vectors(pdev, CXL_ACCEL_MSIX_NUM,
 				    CXL_ACCEL_MSIX_NUM, PCI_IRQ_MSIX);
-	if (ret < 0)
+	if (ret < 0) {
+		adev->link_dvsec = 0;
 		return ret;
+	}
 
 	ret = devm_request_threaded_irq(
 		&pdev->dev, pci_irq_vector(pdev, CXL_ACCEL_LINK_MSIX_VEC), NULL,
 		cxl_accel_link_irq, IRQF_ONESHOT, "cxl_accel_link", adev);
-	if (ret)
+
+	if (ret) {
+		adev->link_dvsec = 0;
 		return ret;
+	}
 
 	pci_write_config_word(pdev,
 			      adev->link_dvsec + CXL_ACCEL_LINK_DVSEC_CTRL,
