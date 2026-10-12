@@ -46,6 +46,9 @@ struct cxl_accel_native_dev {
 	resource_size_t local_store_bar_start;
 	resource_size_t local_store_bar_len;
 	u16 link_dvsec; /* 0 if the device has no link status DVSEC */
+	/* Shared by every open of @misc so link changes can zap all mappings */
+	struct address_space *mapping;
+	struct mutex map_lock;
 };
 
 /* Read link status from DVSEC register */
@@ -59,9 +62,26 @@ static u32 cxl_accel_link_status(struct cxl_accel_native_dev *adev)
 	return sts;
 }
 
+/* Zap every user mapping of the peer region; the next access refaults */
+static void cxl_accel_zap_mappings(struct cxl_accel_native_dev *adev)
+{
+	struct address_space *mapping;
+
+	mutex_lock(&adev->map_lock);
+	mapping = adev->mapping;
+	mutex_unlock(&adev->map_lock);
+
+	if (mapping)
+		unmap_mapping_range(mapping, 0, 0, 1);
+}
+
 /*
- * The peer link changed state. Wake anyone polling the sysfs attributes;
- * they re-read the register, so there is nothing to latch here.
+ * The peer link changed state. Invalidate all user mappings of the peer
+ * region (accesses fault, and are refused with SIGBUS until the link is
+ * ready again) and wake anyone polling the sysfs attributes. Zap on every
+ * change, not just on link-down, so a quick down/up flap can't leave stale
+ * mappings in place. Readers re-read the status register, so there is
+ * nothing else to latch here.
  */
 static irqreturn_t cxl_accel_link_irq(int irq, void *data)
 {
@@ -69,6 +89,7 @@ static irqreturn_t cxl_accel_link_irq(int irq, void *data)
 	u32 sts = cxl_accel_link_status(adev);
 
 	dev_dbg(&adev->pdev->dev, "peer link status %#010x\n", sts);
+	cxl_accel_zap_mappings(adev);
 	sysfs_notify(&adev->pdev->dev.kobj, NULL, "link_state");
 	sysfs_notify(&adev->pdev->dev.kobj, NULL, "link_generation");
 	return IRQ_HANDLED;
@@ -165,6 +186,47 @@ static void cxl_accel_link_fini(struct cxl_accel_native_dev *adev)
 			adev->link_dvsec + CXL_ACCEL_LINK_DVSEC_CTRL, 0);
 }
 
+/*
+ * Make every open file share one address_space so that
+ * unmap_mapping_range() on link changes reaches all mappings.
+ */
+static int cxl_accel_native_open(struct inode *inode, struct file *filp)
+{
+	struct miscdevice *misc = filp->private_data;
+	struct cxl_accel_native_dev *adev =
+		container_of(misc, struct cxl_accel_native_dev, misc);
+
+	mutex_lock(&adev->map_lock);
+	if (!adev->mapping)
+		adev->mapping = inode->i_mapping;
+	filp->f_mapping = adev->mapping;
+	mutex_unlock(&adev->map_lock);
+	return 0;
+}
+
+/*
+ * Refuse to map the peer region while the link isn't ready: accesses that
+ * reach QEMU with no peer get MEMTX_ERROR, which KVM silently ignores, so
+ * the user would see stale data. SIGBUS makes the failure impossible to miss.
+ */
+static vm_fault_t cxl_accel_native_fault(struct vm_fault *vmf)
+{
+	struct vm_area_struct *vma = vmf->vma;
+	struct cxl_accel_native_dev *adev = vma->vm_private_data;
+
+	if (adev->link_dvsec &&
+	    !(cxl_accel_link_status(adev) & CXL_ACCEL_LINK_STS_READY))
+		return VM_FAULT_SIGBUS;
+
+	/* vmf->pgoff already includes vma->vm_pgoff */
+	return vmf_insert_pfn(vma, vmf->address,
+			      (adev->ctx.region.addr >> PAGE_SHIFT) + vmf->pgoff);
+}
+
+static const struct vm_operations_struct cxl_accel_native_vm_ops = {
+	.fault = cxl_accel_native_fault,
+};
+
 // supports mmapping the misc device to access peer guest space via type 2 interface
 static int cxl_accel_native_mmap(struct file *filp, struct vm_area_struct *vma)
 {
@@ -175,7 +237,6 @@ static int cxl_accel_native_mmap(struct file *filp, struct vm_area_struct *vma)
 	struct cxl_accel_native_dev *adev =
 		container_of(misc, struct cxl_accel_native_dev, misc);
 	u64 pgoff = vma->vm_pgoff;
-	unsigned long pfn = (adev->ctx.region.addr >> PAGE_SHIFT) + pgoff;
 	unsigned long req_len = vma->vm_end - vma->vm_start;
 	u64 req_start = pgoff << PAGE_SHIFT;
 
@@ -186,12 +247,15 @@ static int cxl_accel_native_mmap(struct file *filp, struct vm_area_struct *vma)
 	vma->vm_page_prot = pgprot_decrypted(vma->vm_page_prot);
 	vm_flags_set(vma, VM_IO | VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP);
 
-	return remap_pfn_range(vma, vma->vm_start, pfn, req_len,
-			       vma->vm_page_prot);
+	/* PTEs are installed lazily by the fault handler so they can be revoked */
+	vma->vm_ops = &cxl_accel_native_vm_ops;
+	vma->vm_private_data = adev;
+	return 0;
 }
 
 static const struct file_operations cxl_accel_native_fops = {
 	.owner = THIS_MODULE,
+	.open = cxl_accel_native_open,
 	.mmap = cxl_accel_native_mmap,
 };
 
@@ -250,6 +314,7 @@ static int cxl_accel_native_probe(struct pci_dev *pdev,
 	adev->local_store_bar_len = pci_resource_len(pdev, 5);
 
 	adev->pdev = pdev;
+	mutex_init(&adev->map_lock);
 	cxl_accel_ctx_init(&adev->ctx, pdev);
 
 	/* Device DPA */
@@ -327,6 +392,7 @@ static void cxl_accel_native_remove(struct pci_dev *pdev)
 	struct cxl_accel_native_dev *adev = pci_get_drvdata(pdev);
 
 	cxl_accel_link_fini(adev);
+	cxl_accel_zap_mappings(adev);
 	misc_deregister(&adev->local_misc);
 	misc_deregister(&adev->misc);
 	cxl_accel_ctx_disable(&adev->ctx);
