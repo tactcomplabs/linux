@@ -220,7 +220,8 @@ static vm_fault_t cxl_accel_native_fault(struct vm_fault *vmf)
 
 	/* vmf->pgoff already includes vma->vm_pgoff */
 	return vmf_insert_pfn(vma, vmf->address,
-			      (adev->ctx.region.addr >> PAGE_SHIFT) + vmf->pgoff);
+			      (adev->ctx.region.addr >> PAGE_SHIFT) +
+				      vmf->pgoff);
 }
 
 static const struct vm_operations_struct cxl_accel_native_vm_ops = {
@@ -276,7 +277,6 @@ static int cxl_accel_native_local_mmap(struct file *filp,
 	if (req_start + req_len > adev->local_store_bar_len)
 		return -EINVAL;
 
-	vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
 	vma->vm_page_prot = pgprot_decrypted(vma->vm_page_prot);
 	vm_flags_set(vma, VM_IO | VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP);
 
