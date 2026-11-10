@@ -70,8 +70,16 @@ static int cxl_accel_create_region(struct cxl_accel_ctx *ctx)
 
 	ctx->endpoint = cxl_acquire_endpoint(ctx->cxlmd);
 	if (IS_ERR(ctx->endpoint)) {
-		pci_err(pdev, "Fail to acquire CXL endpoint\n");
-		return PTR_ERR(ctx->endpoint);
+		ret = PTR_ERR(ctx->endpoint);
+		/*
+		 * -ENXIO: cxl_mem has not attached the endpoint yet (we probed
+		 * before it registered at boot). Defer so the probe is retried.
+		 */
+		if (ret == -ENXIO)
+			ret = -EPROBE_DEFER;
+		else
+			pci_err(pdev, "Fail to acquire CXL endpoint\n");
+		return ret;
 	}
 
 	ret = cxl_accel_get_hpa_and_dpa(ctx);

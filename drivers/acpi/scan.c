@@ -864,6 +864,7 @@ static const char * const acpi_honor_dep_ids[] = {
 	"RSCV0001", /* RISC-V PLIC */
 	"RSCV0002", /* RISC-V APLIC */
 	"PNP0C0F",  /* PCI Link Device */
+	"ACPI0016", /* CXL host bridge: ACPI0017 has _DEP on it */
 	NULL
 };
 
