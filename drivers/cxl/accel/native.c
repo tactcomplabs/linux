@@ -16,6 +16,7 @@
 
 #include <linux/bitfield.h>
 #include <linux/cxl_accel_core.h>
+#include <linux/cxl_accel_pci.h>
 #include <linux/interrupt.h>
 #include <linux/miscdevice.h>
 #include <linux/mm.h>
@@ -289,11 +290,91 @@ static const struct file_operations cxl_accel_native_local_fops = {
 	.mmap = cxl_accel_native_local_mmap,
 };
 
+/*
+ * Advertize the size of each chardev (i.e. how many bytes are available to mmap).
+ * For our purposes, these values will be read by UCX, which affects the number
+ * of slots and thus the number of processes that can run on each guest. The sizes 
+ * can differ: the peer window is the whole device memory, but QEMU clips the local 
+ * BAR 5 to a power of two of at most 2 GiB. Users should take the smaller of the two.
+ *
+ * misc_register() creates these with the device, so they exist before its
+ * uevent, and misc_deregister() drains readers before remove tears down the
+ * state they read. The device's drvdata is the miscdevice.
+ */
+static ssize_t peer_size_show(struct device *dev, struct device_attribute *attr,
+			      char *buf)
+{
+	struct miscdevice *misc = dev_get_drvdata(dev);
+	struct cxl_accel_native_dev *adev =
+		container_of(misc, struct cxl_accel_native_dev, misc);
+
+	return sysfs_emit(buf, "%llu\n", (u64)adev->ctx.region.size);
+}
+
+static ssize_t local_size_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct miscdevice *misc = dev_get_drvdata(dev);
+	struct cxl_accel_native_dev *adev =
+		container_of(misc, struct cxl_accel_native_dev, local_misc);
+
+	return sysfs_emit(buf, "%llu\n", (u64)adev->local_store_bar_len);
+}
+
+/* Both named "size", so spelled out instead of DEVICE_ATTR_RO() */
+static struct device_attribute dev_attr_peer_size =
+	__ATTR(size, 0444, peer_size_show, NULL);
+static struct device_attribute dev_attr_local_size =
+	__ATTR(size, 0444, local_size_show, NULL);
+
+static struct attribute *cxl_accel_peer_attrs[] = {
+	&dev_attr_peer_size.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(cxl_accel_peer);
+
+static struct attribute *cxl_accel_local_attrs[] = {
+	&dev_attr_local_size.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(cxl_accel_local);
+
+/*
+ * Size of the device memory, from DVSEC range 1. QEMU's cxl-accel fills it in
+ * from its memdev, so the size tracks the QEMU command line. The low register
+ * only carries bits 31:28, so the size is always a multiple of 256 MiB.
+ */
+static int cxl_accel_native_mem_size(struct pci_dev *pdev, u64 *size)
+{
+	u32 hi, lo;
+	u16 dvsec;
+
+	dvsec = pci_find_dvsec_capability(pdev, PCI_VENDOR_ID_CXL,
+					  CXL_DVSEC_PCIE_DEVICE);
+	if (!dvsec)
+		return -ENODEV;
+
+	pci_read_config_dword(pdev, dvsec + CXL_DVSEC_RANGE_SIZE_HIGH(0), &hi);
+	pci_read_config_dword(pdev, dvsec + CXL_DVSEC_RANGE_SIZE_LOW(0), &lo);
+	if (!(lo & CXL_DVSEC_MEM_INFO_VALID)) {
+		pci_err(pdev, "DVSEC range 1 size is not valid\n");
+		return -ENXIO;
+	}
+
+	*size = ((u64)hi << 32) | (lo & CXL_DVSEC_MEM_SIZE_LOW_MASK);
+	if (!*size) {
+		pci_err(pdev, "DVSEC range 1 reports no device memory\n");
+		return -ENXIO;
+	}
+	return 0;
+}
+
 static int cxl_accel_native_probe(struct pci_dev *pdev,
 				  const struct pci_device_id *id)
 {
 	struct cxl_accel_native_dev *adev;
 	struct resource res;
+	u64 mem_size;
 	int ret;
 
 	adev = devm_kzalloc(&pdev->dev, sizeof(*adev), GFP_KERNEL);
@@ -317,16 +398,21 @@ static int cxl_accel_native_probe(struct pci_dev *pdev,
 	mutex_init(&adev->map_lock);
 	cxl_accel_ctx_init(&adev->ctx, pdev);
 
+	ret = cxl_accel_native_mem_size(pdev, &mem_size);
+	if (ret)
+		return ret;
+	pci_info(pdev, "device memory size %#llx\n", mem_size);
+
 	/* Device DPA */
-	res = DEFINE_RES_MEM(0, SZ_256M);
+	res = DEFINE_RES_MEM(0, mem_size);
 	cxl_accel_ctx_set_resource(&adev->ctx, res, CXL_ACCEL_RES_DPA);
 
 	/* Device RAM */
-	res = DEFINE_RES_MEM_NAMED(0, SZ_256M, "ram");
+	res = DEFINE_RES_MEM_NAMED(0, mem_size, "ram");
 	cxl_accel_ctx_set_resource(&adev->ctx, res, CXL_ACCEL_RES_RAM);
 
 	/* The expected size of the CXL region to be created */
-	cxl_accel_ctx_set_region_size(&adev->ctx, SZ_256M);
+	cxl_accel_ctx_set_region_size(&adev->ctx, mem_size);
 	cxl_accel_ctx_set_driver_hdm_cap(&adev->ctx);
 
 	ret = cxl_accel_ctx_enable(&adev->ctx);
@@ -349,6 +435,7 @@ static int cxl_accel_native_probe(struct pci_dev *pdev,
 		goto err_disable_ctx;
 	}
 	adev->misc.fops = &cxl_accel_native_fops;
+	adev->misc.groups = cxl_accel_peer_groups;
 
 	ret = misc_register(&adev->misc);
 	if (ret)
@@ -363,6 +450,7 @@ static int cxl_accel_native_probe(struct pci_dev *pdev,
 		goto err_deregister_misc;
 	}
 	adev->local_misc.fops = &cxl_accel_native_local_fops;
+	adev->local_misc.groups = cxl_accel_local_groups;
 
 	ret = misc_register(&adev->local_misc);
 	if (ret)
